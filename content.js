@@ -8,6 +8,14 @@
 
   let isEnabled = true;
   let observer = null;
+  const interceptedComments = new Map();
+
+  // استقبال أرقام التعليقات التي يلتقطها interceptor.js من محادثات الـ DM
+  window.addEventListener('IG_DM_COMMENT_MAP_UPDATED', (e) => {
+    if (e.detail && e.detail.key && e.detail.commentId) {
+      interceptedComments.set(e.detail.key, e.detail.commentId);
+    }
+  });
 
   function decodeCacheKey(rawCacheKey) {
     if (!rawCacheKey) return null;
@@ -48,47 +56,62 @@
     }
   }
 
-  function extractCommentMetadata(img) {
+  function extractCommentMetadata(img, mediaId) {
     const container =
       img.closest('[role="row"]') ||
       img.closest('[role="gridcell"]') ||
       img.parentElement?.parentElement?.parentElement?.parentElement;
 
-    if (!container) return { commentId: null, author: '', snippet: '' };
+    let commentId = null;
+    let author = '';
+    let snippet = '';
 
-    const html = container.innerHTML || '';
-    const cidMatch =
-      html.match(/\/c\/(\d{15,22})/) ||
-      html.match(/"comment_id"\s*:\s*"(\d{15,22})"/);
-    const commentId = cidMatch ? cidMatch[1] : null;
+    if (container) {
+      const html = container.innerHTML || '';
+      const cidMatch =
+        html.match(/\/c\/(\d{15,22})/) ||
+        html.match(/"comment_id"\s*:\s*"(\d{15,22})"/);
+      if (cidMatch) commentId = cidMatch[1];
 
-    const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
-    const texts = [];
-    let node;
-    while ((node = walker.nextNode())) {
-      const t = node.nodeValue.trim();
-      if (
-        t.length >= 2 &&
-        t !== BADGE_TEXT &&
-        t !== 'Open Post ↗' &&
-        !/^\d+[smhdw]$/.test(t) &&
-        !/^(Seen|Sent|Delivered|Reply|React|You sent|sent a comment|Comment)$/i.test(t) &&
-        !/^sent a comment/i.test(t)
-      ) {
-        texts.push(t);
+      const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+      const texts = [];
+      let node;
+      while ((node = walker.nextNode())) {
+        const t = node.nodeValue.trim();
+        if (
+          t.length >= 2 &&
+          t !== BADGE_TEXT &&
+          t !== 'Open Post ↗' &&
+          !/^\d+[smhdw]$/.test(t) &&
+          !/^(Seen|Sent|Delivered|Reply|React|You sent|sent a comment|Comment)$/i.test(t) &&
+          !/^sent a comment/i.test(t)
+        ) {
+          texts.push(t);
+        }
       }
+
+      const unique = [...new Set(texts)];
+      author = unique.find(t => /^[a-zA-Z0-9._]{2,30}$/.test(t)) || '';
+      const commentCandidates = unique
+        .filter(t => t !== author && !t.includes('sent a comment'))
+        .sort((a, b) => b.length - a.length);
+
+      snippet = (commentCandidates[0] || '')
+        .replace(/\.{3}|…/g, '')
+        .trim()
+        .slice(0, 70);
     }
 
-    const unique = [...new Set(texts)];
-    const author = unique.find(t => /^[a-zA-Z0-9._]{2,30}$/.test(t)) || '';
-    const commentCandidates = unique
-      .filter(t => t !== author && !t.includes('sent a comment'))
-      .sort((a, b) => b.length - a.length);
-
-    const snippet = (commentCandidates[0] || '')
-      .replace(/\.{3}|…/g, '')
-      .trim()
-      .slice(0, 70);
+    // التحقق من الخريطة الملتقطة مباشرة من Instagram Direct API
+    if (!commentId) {
+      const cleanAuthor = author.toLowerCase();
+      const cleanSnippet = snippet.slice(0, 20).toLowerCase();
+      commentId =
+        interceptedComments.get(`ma:${mediaId}:${cleanAuthor}`) ||
+        interceptedComments.get(`at:${cleanAuthor}:${cleanSnippet}`) ||
+        interceptedComments.get(`m:${mediaId}`) ||
+        null;
+    }
 
     return { commentId, author, snippet };
   }
@@ -150,17 +173,17 @@
       event.preventDefault();
       event.stopPropagation();
 
-      const meta = extractCommentMetadata(img);
+      const meta = extractCommentMetadata(img, mediaInfo.mediaId);
       const payload = encodeURIComponent(JSON.stringify({
         m: mediaInfo.mediaId,
         a: meta.author,
         s: meta.snippet
       }));
 
-      let targetUrl = `${basePostUrl}#ig_dm_find=${payload}`;
-      if (meta.commentId) {
-        targetUrl = `${basePostUrl}c/${meta.commentId}/#ig_dm_highlight=${payload}`;
-      }
+      // إذا التقطنا رقم التعليق من الـ DM، نفتح رابط التعليق الرسمي مباشرة!
+      const targetUrl = meta.commentId
+        ? `${basePostUrl}c/${meta.commentId}/#ig_dm_highlight=${payload}`
+        : `${basePostUrl}#ig_dm_find=${payload}`;
 
       window.open(targetUrl, '_blank', 'noopener,noreferrer');
     };
@@ -181,9 +204,6 @@
     return match ? match[1] : '';
   }
 
-  /**
-   * يبحث عن التعليق في API إنستقرام ويرجع رقم التعليق (pk) واسمه ونصه
-   */
   async function findCommentPkViaApi(mediaId, author, snippet) {
     const cleanAuthor = (author || '').toLowerCase().replace(/^@/, '');
     const cleanSnippet = (snippet || '').toLowerCase();
@@ -237,9 +257,6 @@
     return null;
   }
 
-  /**
-   * يبرز صف التعليق الأصلي داخل قائمة تعليقات إنستقرام بلون رمادي ناعم مثل الجوال
-   */
   function highlightNativeCommentRow(author, snippet) {
     const cleanAuthor = (author || '').toLowerCase().replace(/^@/, '');
     const cleanSnippet = (snippet || '').toLowerCase().slice(0, 35);
@@ -270,7 +287,6 @@
           targetRow.style.borderRadius = '8px';
           targetRow.style.padding = '6px 8px';
         }
-        // تنظيف الـ hash من الرابط ليبقى نظيفًا
         history.replaceState(null, '', window.location.pathname + window.location.search);
       } else if (attempts >= 25) {
         clearInterval(timer);
@@ -281,7 +297,6 @@
   async function handlePostPageNavigation() {
     const hash = window.location.hash || '';
 
-    // 1. إذا وصلنا لرابط /c/{commentId}/ مباشرة، نبرز التعليق في القائمة
     if (hash.includes('ig_dm_highlight=')) {
       try {
         const raw = decodeURIComponent(hash.split('ig_dm_highlight=')[1].split('&')[0]);
@@ -291,7 +306,6 @@
       return;
     }
 
-    // 2. البحث عن pk التعليق ثم التوجيه الفوري لرابط إنستقرام الرسمي /p/{shortcode}/c/{pk}/
     if (!hash.includes('ig_dm_find=')) return;
 
     let target = null;
@@ -316,7 +330,6 @@
           a: found.username,
           s: found.text
         }));
-        // التوجيه الفوري لرابط إنستقرام الأصلي للتعليق (يظهره بأعلى القائمة مع أزرار Like و Reply)
         window.location.replace(`${basePath}/c/${found.pk}/#ig_dm_highlight=${highlightPayload}`);
       } else {
         pill.textContent = 'Comment not found in top thread';
