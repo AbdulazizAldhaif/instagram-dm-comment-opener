@@ -134,9 +134,6 @@
     return document.cookie.match(/csrftoken=([^;]+)/)?.[1] || '';
   }
 
-  /**
-   * يبحث في صفحات التعليقات عبر API إنستقرام باستخدام مؤشر السرد (min_id / max_id)
-   */
   async function searchCommentPkDeep(mediaId, author, snippet) {
     const aLow = (author || '').toLowerCase().replace(/^@/, '');
     const sLow = (snippet || '').toLowerCase();
@@ -180,8 +177,39 @@
     return null;
   }
 
+  function applyHighlightStyle(row) {
+    if (!row) return;
+    row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    row.style.transition = 'background-color 0.3s ease';
+    row.style.backgroundColor = 'rgba(142, 142, 147, 0.22)';
+    row.style.boxShadow = 'inset 3px 0 0 #0095f6';
+    row.style.borderRadius = '8px';
+    row.style.padding = '6px 8px';
+  }
+
   async function highlightOnPostPage() {
     const hash = location.hash || '';
+    const isPermLink = /\/c\/\d+\/?/.test(location.pathname);
+
+    // إذا كنا أصلاً داخل رابط التعليق الرسمي /c/{pk}/ نظلل أول تعليق مباشرة بدون أي رسائل خطأ
+    if (isPermLink) {
+      let tries = 0;
+      const iv = setInterval(() => {
+        tries++;
+        const firstComment = document.querySelector('main ul ul li, article ul ul li') || document.querySelectorAll('main ul li, article ul li')[1];
+        if (firstComment) {
+          clearInterval(iv);
+          applyHighlightStyle(firstComment);
+          if (hash.includes('ig_dm_hl=')) {
+            history.replaceState(null, '', location.pathname + location.search);
+          }
+        } else if (tries >= 15) {
+          clearInterval(iv);
+        }
+      }, 400);
+      return;
+    }
+
     if (!hash.includes('ig_dm_hl=')) return;
     let target = null;
     try {
@@ -190,41 +218,31 @@
     if (!target || (!target.a && !target.s)) return;
 
     const toast = document.createElement('div');
-    toast.style.cssText = 'position:fixed;bottom:20px;left:50%;transform:translateX(-50%);z-index:999999;background:#18181b;color:#f4f4f5;padding:10px 16px;border-radius:10px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;font-size:13px;border:1px solid #333;box-shadow:0 8px 24px rgba(0,0,0,.45);display:flex;align-items:center;gap:10px;';
-    toast.innerHTML = `<span>🔍 جاري البحث العميق عن تعليق <strong>${target.a ? '@' + target.a : target.s}</strong>...</span><button style="background:none;border:none;color:#a1a1aa;cursor:pointer;font-size:15px;">✕</button>`;
-    toast.querySelector('button').onclick = () => toast.remove();
+    toast.style.cssText = 'position:fixed;bottom:20px;left:50%;transform:translateX(-50%);z-index:999999;background:#18181b;color:#f4f4f5;padding:9px 15px;border-radius:10px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;font-size:12.5px;border:1px solid #333;box-shadow:0 8px 24px rgba(0,0,0,.45);display:flex;align-items:center;gap:10px;';
+    toast.innerHTML = `<span>🔍 جاري فتح تعليق <strong>${target.a ? '@' + target.a : ''}</strong>...</span>`;
     document.body.appendChild(toast);
 
     const aLow = (target.a || '').toLowerCase();
     const sLow = (target.s || '').toLowerCase().slice(0, 30);
 
-    // 1. فحص التعليقات الظاهرة حالياً في الشاشة
-    const checkDom = () => {
-      const items = Array.from(document.querySelectorAll('ul li, div[role="button"]')).filter(e => e.closest('main, article'));
-      return items.find(e => {
-        const t = (e.textContent || '').toLowerCase();
-        return (aLow && sLow) ? (t.includes(aLow) && t.includes(sLow)) : ((aLow && t.includes(aLow)) || (sLow && t.includes(sLow)));
-      });
-    };
+    const items = Array.from(document.querySelectorAll('ul li, div[role="button"]')).filter(e => e.closest('main, article'));
+    const immediate = items.find(e => {
+      const t = (e.textContent || '').toLowerCase();
+      return (aLow && sLow) ? (t.includes(aLow) && t.includes(sLow)) : ((aLow && t.includes(aLow)) || (sLow && t.includes(sLow)));
+    });
 
-    const immediate = checkDom();
     if (immediate) {
-      const row = immediate.closest('li') || immediate.parentElement;
-      row.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      row.style.backgroundColor = 'rgba(142, 142, 147, 0.25)';
-      row.style.boxShadow = 'inset 3px 0 0 #0095f6';
-      row.style.borderRadius = '8px';
-      toast.querySelector('span').innerHTML = `✅ تم تحديد تعليق <strong>${target.a ? '@' + target.a : ''}</strong>`;
-      setTimeout(() => toast.remove(), 4000);
+      applyHighlightStyle(immediate.closest('li') || immediate.parentElement);
+      toast.remove();
       history.replaceState(null, '', location.pathname + location.search);
       return;
     }
 
-    // 2. إذا لم يكن ظاهراً بأول القائمة، نبحث عن pk التعليق عبر min_id في API إنستقرام ونفتح رابطه الرسمي
     if (target.m) {
       try {
         const pk = await searchCommentPkDeep(target.m, target.a, target.s);
         if (pk) {
+          toast.remove();
           const basePath = location.pathname.replace(/\/$/, '');
           location.replace(`${basePath}/c/${pk}/#ig_dm_hl=${encodeURIComponent(JSON.stringify({ a: target.a, s: target.s }))}`);
           return;
@@ -232,8 +250,8 @@
       } catch {}
     }
 
-    toast.querySelector('span').innerHTML = `⚠️ التعليق مدفون بعمق في البوست (${target.a ? '@' + target.a : ''}) — إنستقرام ويب يحجب جلبه برمجياً`;
-    setTimeout(() => toast.remove(), 5500);
+    toast.textContent = `⚠️ تعليق ${target.a ? '@' + target.a : ''} غير متاح في واجهة الويب`;
+    setTimeout(() => toast.remove(), 4000);
     history.replaceState(null, '', location.pathname + location.search);
   }
 
