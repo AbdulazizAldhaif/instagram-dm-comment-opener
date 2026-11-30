@@ -40,6 +40,42 @@
     } catch {}
   }
 
+  /**
+   * يبحث عن أول فقاعة نصية تلي الصورة المصغرة مباشرة في ترتيب الـ DOM
+   */
+  function findFollowingCommentBubble(img) {
+    const threadContainer = img.closest('[role="grid"], [role="main"], section') || document.body;
+    const allElements = Array.from(threadContainer.querySelectorAll('div, span'));
+    const imgIndex = allElements.indexOf(img);
+    if (imgIndex === -1) return null;
+
+    // نفحص العناصر التي تأتي بعد الصورة مباشرة في شجرة DOM (ضمن نطاق 35 عنصراً)
+    for (let i = imgIndex + 1; i < Math.min(imgIndex + 35, allElements.length); i++) {
+      const el = allElements[i];
+      if (el.contains(img) || img.contains(el)) continue;
+      // إذا وصلنا لصورة رسالة أخرى نتوقف فوراً
+      if (el.querySelector('img[src*="ig_cache_key="]')) break;
+
+      const txt = (el.innerText || '').trim();
+      if (
+        txt.length >= 4 &&
+        txt.length <= 450 &&
+        !/^(Seen|Sent|Delivered|Reply|React|You sent)$/i.test(txt) &&
+        !/^\d+[smhdw]$/.test(txt)
+      ) {
+        // نبحث عن الفقاعة الخارجية الملوّنة التي تحتوي هذا النص
+        let bubble = el;
+        while (bubble.parentElement && (bubble.parentElement.innerText || '').trim() === txt) {
+          const bg = getComputedStyle(bubble).backgroundColor;
+          if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') break;
+          bubble = bubble.parentElement;
+        }
+        return bubble;
+      }
+    }
+    return null;
+  }
+
   function makeClickable(el, getUrl, isBubble = false) {
     if (!el || el.hasAttribute(BOUND_ATTR)) return;
     el.setAttribute(BOUND_ATTR, 'true');
@@ -49,7 +85,7 @@
       const s = document.createElement('span');
       s.className = 'ig-dm-arrow';
       s.textContent = ' ↗';
-      s.style.cssText = 'color:#38bdf8;font-weight:700;font-size:12px;';
+      s.style.cssText = 'color:#38bdf8;font-weight:700;font-size:12px;margin-left:4px;';
       el.appendChild(s);
     }
 
@@ -80,29 +116,29 @@
       const info = decodeMediaId(img.currentSrc || img.src);
       if (!info) continue;
 
-      const imgRect = img.getBoundingClientRect();
-      if (!imgRect.width) continue;
-
-      // البحث عن فقاعة التعليق الرمادية الواقعة تحت هذه الصورة مباشرة في الإحداثيات
-      let bubble = null;
-      const allDivs = Array.from(document.querySelectorAll('div[dir="auto"], span[dir="auto"]'));
-      for (const el of allDivs) {
-        if (el.contains(img) || img.contains(el)) continue;
-        const r = el.getBoundingClientRect();
-        const gapY = r.top - imgRect.bottom;
-        const diffX = Math.abs(r.left - imgRect.left);
-        const txt = (el.innerText || '').trim();
-        if (gapY >= -5 && gapY <= 130 && diffX < 100 && txt.length >= 3 && txt.length < 400) {
-          bubble = el.closest('div[style*="border-radius"], div[class]') || el;
-          break;
-        }
-      }
+      const bubble = findFollowingCommentBubble(img);
 
       const buildUrl = () => {
-        const rawTxt = bubble ? (bubble.innerText || '').replace('↗', '').trim() : '';
-        const parts = rawTxt.split(/\s+/);
-        const author = parts[0] && /^[a-zA-Z0-9._]{2,30}$/.test(parts[0]) ? parts[0] : '';
-        const snippet = (author ? parts.slice(1).join(' ') : rawTxt).replace(/\.{3}|…/g, '').trim().slice(0, 60);
+        const currentBubble = bubble || findFollowingCommentBubble(img);
+        const rawTxt = currentBubble ? (currentBubble.innerText || '').replace('↗', '').trim() : '';
+        const lines = rawTxt.split('\n').map(l => l.trim()).filter(Boolean);
+        let author = '';
+        let snippet = '';
+
+        if (lines.length >= 2) {
+          author = lines[0];
+          snippet = lines.slice(1).join(' ');
+        } else if (lines.length === 1) {
+          const parts = lines[0].split(/\s+/);
+          if (parts[0] && /^[a-zA-Z0-9._]{2,30}$/.test(parts[0])) {
+            author = parts[0];
+            snippet = parts.slice(1).join(' ');
+          } else {
+            snippet = lines[0];
+          }
+        }
+
+        snippet = snippet.replace(/\.{3}|…/g, '').trim().slice(0, 60);
         const base = `https://www.instagram.com/p/${info.code}/`;
         if (!author && !snippet) return base;
         return `${base}#ig_dm_hl=${encodeURIComponent(JSON.stringify({ a: author, s: snippet }))}`;
@@ -110,6 +146,40 @@
 
       makeClickable(img.parentElement || img, buildUrl, false);
       if (bubble) makeClickable(bubble, buildUrl, true);
+    }
+  }
+
+  /**
+   * يكتشف التعليقات الفارغة (GIFs المخفية في إنستقرام ويب) ويضع عليها شارة توضيحية
+   */
+  function labelEmptyGifComments() {
+    if (!isEnabled || !location.pathname.startsWith('/p/')) return;
+    const commentItems = document.querySelectorAll('ul li');
+    for (const li of commentItems) {
+      if (li.hasAttribute('data-ig-gif-checked')) continue;
+      const userLink = li.querySelector('a[href^="/"]');
+      const replyBtn = Array.from(li.querySelectorAll('button, span')).find(el => el.textContent.trim() === 'Reply');
+      if (!userLink || !replyBtn) continue;
+
+      li.setAttribute('data-ig-gif-checked', 'true');
+      const fullText = (li.innerText || '').trim();
+      const username = (userLink.textContent || '').trim();
+
+      // إذا كان التعليق لا يحتوي إلا على اسم المستخدم والوقت وعدد اللايكات بدون أي نص أو صورة ظاهرة
+      const stripped = fullText
+        .replace(username, '')
+        .replace(/\d+[smhdw]/g, '')
+        .replace(/[\d,]+\s*likes?/gi, '')
+        .replace(/Reply|See translation/gi, '')
+        .trim();
+
+      const hasVisibleMedia = li.querySelector('img:not([alt*="profile picture" i])');
+      if (stripped.length === 0 && !hasVisibleMedia) {
+        const badge = document.createElement('span');
+        badge.textContent = ' [GIF / Sticker — مخفي في نسخة الويب]';
+        badge.style.cssText = 'display:inline-block;margin-top:4px;padding:2px 7px;border-radius:6px;background:rgba(255,255,255,0.08);color:#a1a1aa;font-size:11.5px;font-style:italic;';
+        userLink.parentElement?.appendChild(badge);
+      }
     }
   }
 
@@ -151,7 +221,7 @@
         history.replaceState(null, '', location.pathname + location.search);
       } else if (tries >= 15) {
         clearInterval(iv);
-        toast.textContent = `⚠️ فتح البوست — تعليق ${target.a ? '@' + target.a : ''} غير ظاهر بأول القائمة لكثرة التعليقات`;
+        toast.textContent = `⚠️ تعليق ${target.a ? '@' + target.a : ''} غير ظاهر بأول القائمة لكثرة التعليقات`;
         setTimeout(() => toast.remove(), 5000);
         history.replaceState(null, '', location.pathname + location.search);
       }
@@ -164,7 +234,11 @@
     if (isEnabled) {
       highlightOnPostPage();
       scanDmPage();
-      setInterval(scanDmPage, 1500);
+      labelEmptyGifComments();
+      setInterval(() => {
+        scanDmPage();
+        labelEmptyGifComments();
+      }, 1500);
     }
   });
 })();
