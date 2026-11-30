@@ -75,7 +75,6 @@
   function scanDmPage() {
     if (!isEnabled || !location.pathname.startsWith('/direct')) return;
 
-    // 1. نجمع صور البوستات غير القابلة للنقر (بطاقات التعليقات المشاركة)
     const unlinkedImgs = Array.from(document.querySelectorAll('img[src*="ig_cache_key="]')).filter(img => {
       const a = img.closest('a[href]');
       return !a || !a.getAttribute('href') || a.getAttribute('href') === '#';
@@ -90,13 +89,12 @@
     })).filter(c => c.info && c.rect.width > 30);
 
     for (const c of cards) {
-      // البحث عن أي فقاعة نصية (-webkit-line-clamp) تقع تحت هذه الصورة غير القابلة للنقر
       let matchedSpan = null;
       let bestDist = 260;
 
       const spans = Array.from(document.querySelectorAll('span[style*="-webkit-line-clamp"]'));
       for (const sp of spans) {
-        if (sp.closest('a[href]')) continue; // نتجاهل البوستات العادية القابلة للنقر أصلاً
+        if (sp.closest('a[href]')) continue;
         const r = sp.getBoundingClientRect();
         if (!r.width) continue;
 
@@ -121,10 +119,9 @@
         }
         snippet = snippet.replace(/\.{3}|…/g, '').trim().slice(0, 70);
         if (!author && !snippet) return base;
-        return `${base}#ig_dm_hl=${encodeURIComponent(JSON.stringify({ a: author, s: snippet }))}`;
+        return `${base}#ig_dm_hl=${encodeURIComponent(JSON.stringify({ m: c.info.mediaId, a: author, s: snippet }))}`;
       };
 
-      // تفعيل النقر على الصورة + على فقاعة التعليق اللي تحتها بصمت تام
       makeClickable(c.img.parentElement || c.img, getUrl);
       if (matchedSpan) {
         const bubble = getOuterBubble(matchedSpan);
@@ -133,7 +130,57 @@
     }
   }
 
-  function highlightOnPostPage() {
+  function getCsrfToken() {
+    return document.cookie.match(/csrftoken=([^;]+)/)?.[1] || '';
+  }
+
+  /**
+   * يبحث في صفحات التعليقات عبر API إنستقرام باستخدام مؤشر السرد (min_id / max_id)
+   */
+  async function searchCommentPkDeep(mediaId, author, snippet) {
+    const aLow = (author || '').toLowerCase().replace(/^@/, '');
+    const sLow = (snippet || '').toLowerCase();
+    if (!aLow && !sLow) return null;
+
+    let cursor = '';
+    for (let page = 0; page < 30; page++) {
+      const endpoint = `/api/v1/media/${mediaId}/comments/?can_support_threading=true&permalink_enabled=false${cursor ? `&min_id=${encodeURIComponent(cursor)}` : ''}`;
+      const res = await fetch(endpoint, {
+        credentials: 'include',
+        headers: {
+          'X-IG-App-ID': '936619743392459',
+          'X-CSRFToken': getCsrfToken(),
+          'X-Requested-With': 'XMLHttpRequest'
+        }
+      });
+      if (!res.ok) break;
+      const data = await res.json();
+      const list = data.comments || [];
+
+      for (const c of list) {
+        const u = (c.user?.username || '').toLowerCase();
+        const t = (c.text || '').toLowerCase();
+        if ((aLow && u === aLow) || (sLow.length >= 5 && t.includes(sLow))) {
+          return String(c.pk || c.id);
+        }
+        if (Array.isArray(c.preview_child_comments)) {
+          for (const r of c.preview_child_comments) {
+            const ru = (r.user?.username || '').toLowerCase();
+            const rt = (r.text || '').toLowerCase();
+            if ((aLow && ru === aLow) || (sLow.length >= 5 && rt.includes(sLow))) {
+              return String(r.pk || r.id);
+            }
+          }
+        }
+      }
+
+      if (!data.next_min_id) break;
+      cursor = data.next_min_id;
+    }
+    return null;
+  }
+
+  async function highlightOnPostPage() {
     const hash = location.hash || '';
     if (!hash.includes('ig_dm_hl=')) return;
     let target = null;
@@ -144,39 +191,50 @@
 
     const toast = document.createElement('div');
     toast.style.cssText = 'position:fixed;bottom:20px;left:50%;transform:translateX(-50%);z-index:999999;background:#18181b;color:#f4f4f5;padding:10px 16px;border-radius:10px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;font-size:13px;border:1px solid #333;box-shadow:0 8px 24px rgba(0,0,0,.45);display:flex;align-items:center;gap:10px;';
-    toast.innerHTML = `<span>🔍 جاري البحث عن تعليق <strong>${target.a ? '@' + target.a : target.s}</strong>...</span><button style="background:none;border:none;color:#a1a1aa;cursor:pointer;font-size:15px;">✕</button>`;
+    toast.innerHTML = `<span>🔍 جاري البحث العميق عن تعليق <strong>${target.a ? '@' + target.a : target.s}</strong>...</span><button style="background:none;border:none;color:#a1a1aa;cursor:pointer;font-size:15px;">✕</button>`;
     toast.querySelector('button').onclick = () => toast.remove();
     document.body.appendChild(toast);
 
     const aLow = (target.a || '').toLowerCase();
     const sLow = (target.s || '').toLowerCase().slice(0, 30);
-    let tries = 0;
 
-    const iv = setInterval(() => {
-      tries++;
+    // 1. فحص التعليقات الظاهرة حالياً في الشاشة
+    const checkDom = () => {
       const items = Array.from(document.querySelectorAll('ul li, div[role="button"]')).filter(e => e.closest('main, article'));
-      const found = items.find(e => {
+      return items.find(e => {
         const t = (e.textContent || '').toLowerCase();
         return (aLow && sLow) ? (t.includes(aLow) && t.includes(sLow)) : ((aLow && t.includes(aLow)) || (sLow && t.includes(sLow)));
       });
+    };
 
-      if (found) {
-        clearInterval(iv);
-        const row = found.closest('li') || found.parentElement;
-        row.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        row.style.backgroundColor = 'rgba(142, 142, 147, 0.25)';
-        row.style.boxShadow = 'inset 3px 0 0 #0095f6';
-        row.style.borderRadius = '8px';
-        toast.querySelector('span').innerHTML = `✅ تم تحديد تعليق <strong>${target.a ? '@' + target.a : ''}</strong>`;
-        setTimeout(() => toast.remove(), 4500);
-        history.replaceState(null, '', location.pathname + location.search);
-      } else if (tries >= 16) {
-        clearInterval(iv);
-        toast.querySelector('span').innerHTML = `⚠️ تعليق <strong>${target.a ? '@' + target.a : ''}</strong> غير ظاهر بأول القائمة لكثرة التعليقات`;
-        setTimeout(() => toast.remove(), 5500);
-        history.replaceState(null, '', location.pathname + location.search);
-      }
-    }, 500);
+    const immediate = checkDom();
+    if (immediate) {
+      const row = immediate.closest('li') || immediate.parentElement;
+      row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      row.style.backgroundColor = 'rgba(142, 142, 147, 0.25)';
+      row.style.boxShadow = 'inset 3px 0 0 #0095f6';
+      row.style.borderRadius = '8px';
+      toast.querySelector('span').innerHTML = `✅ تم تحديد تعليق <strong>${target.a ? '@' + target.a : ''}</strong>`;
+      setTimeout(() => toast.remove(), 4000);
+      history.replaceState(null, '', location.pathname + location.search);
+      return;
+    }
+
+    // 2. إذا لم يكن ظاهراً بأول القائمة، نبحث عن pk التعليق عبر min_id في API إنستقرام ونفتح رابطه الرسمي
+    if (target.m) {
+      try {
+        const pk = await searchCommentPkDeep(target.m, target.a, target.s);
+        if (pk) {
+          const basePath = location.pathname.replace(/\/$/, '');
+          location.replace(`${basePath}/c/${pk}/#ig_dm_hl=${encodeURIComponent(JSON.stringify({ a: target.a, s: target.s }))}`);
+          return;
+        }
+      } catch {}
+    }
+
+    toast.querySelector('span').innerHTML = `⚠️ التعليق مدفون بعمق في البوست (${target.a ? '@' + target.a : ''}) — إنستقرام ويب يحجب جلبه برمجياً`;
+    setTimeout(() => toast.remove(), 5500);
+    history.replaceState(null, '', location.pathname + location.search);
   }
 
   chrome.storage.local.get({ [STORAGE_KEY]: true }, (res) => {
