@@ -1,1 +1,37 @@
-<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"/><link rel="stylesheet" href="popup.css"/></head><body><main class="container"><header class="header"><div class="title-group"><h1>IG DM Comment Opener</h1><p id="status-text" class="status active">Active on Instagram DMs</p></div><label class="switch"><input type="checkbox" id="toggle-switch" checked/><span class="slider"></span></label></header><p class="hint">Hover any shared comment thumbnail in Instagram Web DMs and click <strong>Open Post ↗</strong>.</p></main><script src="popup.js"></script></body></html>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>IG DM Comment Opener</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <main class="container">
+    <header class="header">
+      <div class="title-group">
+        <h1>IG DM Comment Opener</h1>
+        <p id="status-text" class="status active">Active on Instagram</p>
+      </div>
+      <label class="switch" aria-label="Toggle Extension">
+        <input type="checkbox" id="toggle-switch" checked />
+        <span class="slider"></span>
+      </label>
+    </header>
+
+    <section class="api-section">
+      <label for="api-key-input" class="field-label">
+        ✨ Smart Context Translation (Gemini API Key)
+      </label>
+      <div class="input-row">
+        <input type="password" id="api-key-input" placeholder="AIzaSy..." autocomplete="off" />
+        <button id="save-key-btn" type="button">Save</button>
+      </div>
+      <p id="key-status" class="hint">
+        Optional: Add a free key from <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener">Google AI Studio</a> to translate slang & explain memes using post context.
+      </p>
+    </section>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>

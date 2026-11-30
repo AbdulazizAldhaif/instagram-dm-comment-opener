@@ -191,7 +191,6 @@
     const hash = location.hash || '';
     const isPermLink = /\/c\/\d+\/?/.test(location.pathname);
 
-    // إذا كنا أصلاً داخل رابط التعليق الرسمي /c/{pk}/ نظلل أول تعليق مباشرة بدون أي رسائل خطأ
     if (isPermLink) {
       let tries = 0;
       const iv = setInterval(() => {
@@ -255,13 +254,124 @@
     history.replaceState(null, '', location.pathname + location.search);
   }
 
+  /**
+   * يستخرج سياق البوست (الكابشن + وصف الصورة alt) لإرساله مع التعليق للترجمة الذكية
+   */
+  function getPostContext() {
+    const root = document.querySelector('main, article') || document.body;
+    const firstCaptionEl = root.querySelector('h1, ul li:first-child span[dir="auto"]');
+    const postCaption = firstCaptionEl ? (firstCaptionEl.innerText || '').trim().slice(0, 600) : '';
+
+    const mediaImg = Array.from(root.querySelectorAll('img[alt]')).find(img => {
+      const alt = img.getAttribute('alt') || '';
+      return alt.length > 15 && !alt.toLowerCase().includes('profile picture');
+    });
+    const imageAlt = mediaImg ? mediaImg.getAttribute('alt') : '';
+
+    return { postCaption, imageAlt };
+  }
+
+  /**
+   * يضيف زر "✨ ترجم بالسياق" بجانب زر Reply تحت كل تعليق في صفحة البوست
+   */
+  function injectContextTranslateButtons() {
+    if (!isEnabled || !location.pathname.startsWith('/p/')) return;
+
+    const replyButtons = Array.from(document.querySelectorAll('button, span')).filter(
+      el => el.children.length === 0 && el.textContent.trim() === 'Reply'
+    );
+
+    for (const replyEl of replyButtons) {
+      const actionBar = replyEl.parentElement;
+      if (!actionBar || actionBar.querySelector('.ig-ctx-translate-btn')) continue;
+
+      const commentLi = replyEl.closest('li');
+      if (!commentLi) continue;
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ig-ctx-translate-btn';
+      btn.textContent = '✨ ترجم بالسياق';
+
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+
+        // إزالة الصندوق القديم إذا ضغط المستخدم مرة ثانية (Toggle)
+        const existingBox = commentLi.querySelector('.ig-ctx-translation-box');
+        if (existingBox) {
+          existingBox.remove();
+          return;
+        }
+
+        // استخراج نص التعليق الفعلي بدون اسم المستخدم وأزرار التفاعل
+        const userLink = commentLi.querySelector('a[href^="/"]');
+        const username = userLink ? userLink.textContent.trim() : '';
+        const textSpans = Array.from(commentLi.querySelectorAll('span[dir="auto"]'))
+          .map(s => s.innerText.trim())
+          .filter(t =>
+            t.length > 1 &&
+            t !== username &&
+            t !== 'Reply' &&
+            t !== 'See translation' &&
+            !t.startsWith('✨') &&
+            !/^\d+[smhdw]$/.test(t) &&
+            !/^[\d,]+\s*likes?$/i.test(t)
+          );
+
+        const commentText = textSpans[0] || '';
+        if (!commentText) return;
+
+        btn.disabled = true;
+        const origLabel = btn.textContent;
+        btn.textContent = '⏳ جاري الفهم والترجمة...';
+
+        const { postCaption, imageAlt } = getPostContext();
+
+        chrome.runtime.sendMessage(
+          {
+            type: 'TRANSLATE_COMMENT_CONTEXT',
+            payload: { commentText, postCaption, imageAlt }
+          },
+          (response) => {
+            btn.disabled = false;
+            btn.textContent = origLabel;
+
+            const box = document.createElement('div');
+            box.className = 'ig-ctx-translation-box';
+
+            if (response && response.ok && response.data) {
+              const { translation, context } = response.data;
+              box.innerHTML = `
+                <div class="ig-ctx-trans-main">${translation || ''}</div>
+                ${context ? `<div class="ig-ctx-trans-note">💡 <strong>السياق:</strong> ${context}</div>` : ''}
+              `;
+            } else if (response && response.error === 'NO_API_KEY') {
+              box.innerHTML = `<div class="ig-ctx-trans-main">🔑 أضف مفتاح Gemini API المجاني من أيقونة الإضافة بالأعلى لتفعيل الترجمة السياقية وشرح النكت.</div>`;
+            } else {
+              box.innerHTML = `<div class="ig-ctx-trans-main">⚠️ تعذرت الترجمة حالياً: ${response?.error || 'تأكد من صحة مفتاح API'}</div>`;
+            }
+
+            actionBar.insertAdjacentElement('afterend', box);
+          }
+        );
+      });
+
+      actionBar.appendChild(btn);
+    }
+  }
+
   chrome.storage.local.get({ [STORAGE_KEY]: true }, (res) => {
     isEnabled = Boolean(res[STORAGE_KEY]);
     updateBadge(0);
     if (isEnabled) {
       highlightOnPostPage();
       scanDmPage();
-      setInterval(scanDmPage, 1200);
+      injectContextTranslateButtons();
+      setInterval(() => {
+        scanDmPage();
+        injectContextTranslateButtons();
+      }, 1200);
     }
   });
 })();

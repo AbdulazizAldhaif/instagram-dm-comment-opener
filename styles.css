@@ -1,73 +1,65 @@
-/* مؤشر بصري ناعم مدمج مع تصميم إنستقرام دون تشويه التخطيط */
 .ig-dm-opener-thumb {
   cursor: pointer !important;
   transition: filter 0.15s ease;
 }
-
 .ig-dm-opener-thumb:hover {
   filter: brightness(0.88);
 }
 
-.ig-dm-opener-bubble {
-  cursor: pointer !important;
-  transition: filter 0.15s ease, box-shadow 0.15s ease;
-}
-
-.ig-dm-opener-bubble:hover {
-  filter: brightness(1.12);
-  box-shadow: inset 0 0 0 1px rgba(0, 149, 246, 0.55);
-}
-
-.ig-dm-opener-inline-icon {
-  display: inline-block;
-  margin-left: 5px;
-  font-size: 11px;
-  font-weight: 700;
-  color: #38bdf8;
-  opacity: 0.85;
-  vertical-align: middle;
-}
-
-/* شريط تغذية راجعة سفلي أنيق ومختصر في صفحة البوست */
-.ig-dm-toast {
-  position: fixed;
-  bottom: 20px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 999999;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 9px 14px;
-  border-radius: 10px;
-  background: rgba(24, 24, 27, 0.94);
-  backdrop-filter: blur(8px);
-  color: #f4f4f5;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  font-size: 12.5px;
-  font-weight: 500;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
-  max-width: 90vw;
-}
-
-.ig-dm-toast-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-
-.ig-dm-toast-close {
+/* زر الترجمة السياقية المدمج مع أزرار إنستقرام */
+.ig-ctx-translate-btn {
   background: none;
   border: none;
-  color: #a1a1aa;
+  padding: 0;
+  margin-left: 10px;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  color: #a8a8a8;
   cursor: pointer;
-  font-size: 14px;
-  padding: 0 2px;
-  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  transition: color 0.15s ease;
+}
+.ig-ctx-translate-btn:hover {
+  color: #38bdf8;
+}
+.ig-ctx-translate-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
 }
 
-.ig-dm-toast-close:hover {
-  color: #ffffff;
+/* بطاقة عرض الترجمة وشرح السياق تحت التعليق */
+.ig-ctx-translation-box {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(142, 142, 147, 0.14);
+  border-right: 3px solid #38bdf8;
+  direction: rtl;
+  text-align: right;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Tahoma, Arial, sans-serif;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: #f5f5f5;
+}
+@media (prefers-color-scheme: light) {
+  .ig-ctx-translation-box {
+    color: #0f1419;
+    background: rgba(0, 149, 246, 0.08);
+  }
+}
+.ig-ctx-trans-main {
+  font-weight: 600;
+  margin-bottom: 3px;
+}
+.ig-ctx-trans-note {
+  font-size: 11.5px;
+  color: #a1a1aa;
+}
+@media (prefers-color-scheme: light) {
+  .ig-ctx-trans-note {
+    color: #536471;
+  }
 }
