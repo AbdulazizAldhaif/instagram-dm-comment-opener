@@ -9,9 +9,6 @@
   let isEnabled = true;
   let observer = null;
 
-  /**
-   * يستخرج Media ID الرقمي + Shortcode من ig_cache_key
-   */
   function decodeCacheKey(rawCacheKey) {
     if (!rawCacheKey) return null;
     try {
@@ -52,43 +49,52 @@
   }
 
   /**
-   * يصعد للأعلى من الصورة ليصل لحاوية بطاقة التعليق الكاملة ويستخرج اسم المعلّق ونص التعليق بدقة
+   * يصعد لصف الرسالة الكامل في DM لاستخراج اسم المعلق ومقتطف التعليق بدقة
    */
   function extractCommentMetadata(img) {
-    // نصعد 3 إلى 6 مستويات للوصول لبطاقة الرسالة كاملة (التي تضم الصورة + الاسم + نص التعليق)
-    let card = img.parentElement;
-    for (let i = 0; i < 6 && card && card.parentElement; i++) {
-      const textLen = (card.innerText || '').trim().length;
-      if (textLen > 12 && textLen < 1200) break;
-      card = card.parentElement;
-    }
-    if (!card) return null;
+    const container =
+      img.closest('[role="row"]') ||
+      img.closest('[role="gridcell"]') ||
+      img.parentElement?.parentElement?.parentElement?.parentElement;
 
-    const html = card.innerHTML || '';
-    const cidMatch = html.match(/\/c\/(\d{15,22})/) || html.match(/"comment_id"\s*:\s*"(\d{15,22})"/);
+    if (!container) return { commentId: null, author: '', snippet: '' };
+
+    const html = container.innerHTML || '';
+    const cidMatch =
+      html.match(/\/c\/(\d{15,22})/) ||
+      html.match(/"comment_id"\s*:\s*"(\d{15,22})"/);
     const commentId = cidMatch ? cidMatch[1] : null;
 
-    // استخراج الأسطر النصية الحقيقية وتجاهل نص البادج والأوقات
-    const lines = (card.innerText || '')
-      .split('\n')
-      .map(l => l.trim())
-      .filter(l =>
-        l.length > 0 &&
-        l !== BADGE_TEXT &&
-        l !== 'Open Post ↗' &&
-        !/^\d+[smhdw]$/.test(l) &&
-        !/^(Seen|Sent|Delivered|Reply|React)$/i.test(l)
-      );
+    // جمع كل العقد النصية داخل صف الرسالة
+    const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+    const texts = [];
+    let node;
+    while ((node = walker.nextNode())) {
+      const t = node.nodeValue.trim();
+      if (
+        t.length >= 2 &&
+        t !== BADGE_TEXT &&
+        t !== 'Open Post ↗' &&
+        !/^\d+[smhdw]$/.test(t) &&
+        !/^(Seen|Sent|Delivered|Reply|React|You sent|sent a comment|Comment)$/i.test(t) &&
+        !/^sent a comment/i.test(t)
+      ) {
+        texts.push(t);
+      }
+    }
 
-    // غالباً السطر الأول أو الثاني هو اسم حساب صاحب التعليق (بدون مسافات)
-    const authorIndex = lines.findIndex(l => /^[a-zA-Z0-9._]{2,30}$/.test(l));
-    const author = authorIndex !== -1 ? lines[authorIndex] : (lines[0] || '');
+    const unique = [...new Set(texts)];
+    // البحث عن اسم المستخدم (يحتوي أحرف/أرقام/نقاط/شرطة سفلية بدون مسافات)
+    const author = unique.find(t => /^[a-zA-Z0-9._]{2,30}$/.test(t)) || '';
+    // أطول نص غالباً هو نص التعليق نفسه
+    const commentCandidates = unique
+      .filter(t => t !== author && !t.includes('sent a comment'))
+      .sort((a, b) => b.length - a.length);
 
-    const commentLines = lines.filter((_, idx) => idx !== authorIndex);
-    const snippet = (commentLines.join(' ') || '')
+    const snippet = (commentCandidates[0] || '')
       .replace(/\.{3}|…/g, '')
       .trim()
-      .slice(0, 80);
+      .slice(0, 70);
 
     return { commentId, author, snippet };
   }
@@ -153,13 +159,13 @@
       const meta = extractCommentMetadata(img);
       let targetUrl = basePostUrl;
 
-      if (meta && meta.commentId) {
+      if (meta.commentId) {
         targetUrl = `${basePostUrl}c/${meta.commentId}/`;
       } else {
         const payload = encodeURIComponent(JSON.stringify({
           m: mediaInfo.mediaId,
-          a: meta ? meta.author : '',
-          s: meta ? meta.snippet : ''
+          a: meta.author,
+          s: meta.snippet
         }));
         targetUrl = `${basePostUrl}#ig_dm_find=${payload}`;
       }
@@ -184,15 +190,17 @@
   }
 
   /**
-   * يسحب التعليقات مباشرة من API إنستقرام الداخلي بدون الحاجة للتمرير اليدوي
+   * يبحث في التعليقات الرئيسية والردود (child_comments) عبر API إنستقرام الداخلي
    */
   async function fetchFullCommentViaApi(mediaId, author, snippet) {
     const cleanAuthor = (author || '').toLowerCase().replace(/^@/, '');
     const cleanSnippet = (snippet || '').toLowerCase();
+    if (!cleanAuthor && !cleanSnippet) return null;
+
     let maxId = '';
     let pagesChecked = 0;
 
-    while (pagesChecked < 12) {
+    while (pagesChecked < 25) {
       pagesChecked++;
       const url = `/api/v1/media/${mediaId}/comments/?can_support_threading=true&permalink_enabled=false${maxId ? `&max_id=${encodeURIComponent(maxId)}` : ''}`;
       const res = await fetch(url, {
@@ -207,12 +215,21 @@
       const data = await res.json();
       const comments = data.comments || [];
 
+      // دمج التعليقات الرئيسية مع أي ردود ظاهرة معها
+      const allItems = [];
       for (const c of comments) {
+        allItems.push(c);
+        if (Array.isArray(c.preview_child_comments)) {
+          allItems.push(...c.preview_child_comments);
+        }
+      }
+
+      for (const c of allItems) {
         const u = (c.user && c.user.username ? c.user.username : '').toLowerCase();
         const t = (c.text || '').toLowerCase();
 
         const authorMatches = cleanAuthor && u === cleanAuthor;
-        const snippetMatches = cleanSnippet.length >= 4 && t.includes(cleanSnippet);
+        const snippetMatches = cleanSnippet.length >= 3 && t.includes(cleanSnippet);
 
         if ((authorMatches && snippetMatches) || (authorMatches && !cleanSnippet) || snippetMatches) {
           return {
@@ -231,7 +248,7 @@
 
   function renderCommentCard(banner, username, fullText, likes) {
     banner.innerHTML = '';
-    banner.style.maxWidth = '520px';
+    banner.style.maxWidth = '540px';
     banner.style.width = '92vw';
     banner.style.flexDirection = 'column';
     banner.style.alignItems = 'stretch';
@@ -249,7 +266,7 @@
     header.appendChild(closeBtn);
 
     const body = document.createElement('div');
-    body.style.cssText = 'color:#f4f4f5;font-size:14px;line-height:1.55;max-height:220px;overflow-y:auto;white-space:pre-wrap;word-break:break-word;user-select:text;';
+    body.style.cssText = 'color:#f4f4f5;font-size:14px;line-height:1.55;max-height:240px;overflow-y:auto;white-space:pre-wrap;word-break:break-word;user-select:text;';
     body.textContent = fullText;
 
     banner.appendChild(header);
@@ -271,7 +288,7 @@
 
     const banner = document.createElement('div');
     banner.style.cssText = 'position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:999999;background:#18181b;color:#fff;padding:10px 16px;border-radius:12px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;font-size:13px;box-shadow:0 10px 30px rgba(0,0,0,.45);display:flex;align-items:center;gap:10px;border:1px solid #3f3f46;';
-    banner.innerHTML = `<span>⏳ Fetching full comment${target.a ? ` by <strong>@${target.a}</strong>` : ''}...</span><button style="background:none;border:none;color:#aaa;cursor:pointer;font-size:16px;">✕</button>`;
+    banner.innerHTML = `<span>⏳ Searching comment${target.a ? ` by <strong>@${target.a}</strong>` : ''}...</span><button style="background:none;border:none;color:#aaa;cursor:pointer;font-size:16px;">✕</button>`;
     banner.querySelector('button').onclick = () => banner.remove();
     document.body.appendChild(banner);
 
@@ -280,7 +297,7 @@
       if (found) {
         renderCommentCard(banner, found.username, found.text, found.likes);
       } else {
-        banner.querySelector('span').textContent = '⚠️ Comment is deep in the thread or hidden by Instagram filters.';
+        banner.querySelector('span').textContent = `⚠️ Could not locate comment (${target.a || target.s || 'no metadata captured'}).`;
         setTimeout(() => banner.remove(), 5000);
       }
     } catch {
