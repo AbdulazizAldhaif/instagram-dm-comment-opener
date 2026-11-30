@@ -40,18 +40,10 @@
     } catch {}
   }
 
-  function makeClickable(el, getUrl, isBubble = false) {
+  function makeClickable(el, getUrl) {
     if (!el || el.hasAttribute(BOUND_ATTR)) return;
     el.setAttribute(BOUND_ATTR, 'true');
     el.style.cursor = 'pointer';
-
-    if (isBubble && !el.querySelector('.ig-dm-arrow')) {
-      const s = document.createElement('span');
-      s.className = 'ig-dm-arrow';
-      s.textContent = ' ↗';
-      s.style.cssText = 'color:#38bdf8;font-weight:700;font-size:12px;margin-left:5px;';
-      el.appendChild(s);
-    }
 
     el.addEventListener('click', (e) => {
       if (!isEnabled) return;
@@ -65,13 +57,10 @@
     }, true);
   }
 
-  /**
-   * يصعد من عنصر النص (-webkit-line-clamp) إلى الفقاعة الرمادية الخارجية
-   */
   function getOuterBubble(spanEl) {
     let cur = spanEl;
     const targetText = (spanEl.innerText || '').trim();
-    for (let i = 0; i < 5 && cur && cur.parentElement; i++) {
+    for (let i = 0; i < 6 && cur && cur.parentElement; i++) {
       const parentText = (cur.parentElement.innerText || '').trim();
       if (parentText !== targetText) break;
       const bg = getComputedStyle(cur).backgroundColor;
@@ -86,68 +75,61 @@
   function scanDmPage() {
     if (!isEnabled || !location.pathname.startsWith('/direct')) return;
 
-    const imgs = Array.from(document.querySelectorAll('img[src*="ig_cache_key="]')).filter(img => {
+    // 1. نجمع صور البوستات غير القابلة للنقر (بطاقات التعليقات المشاركة)
+    const unlinkedImgs = Array.from(document.querySelectorAll('img[src*="ig_cache_key="]')).filter(img => {
       const a = img.closest('a[href]');
       return !a || !a.getAttribute('href') || a.getAttribute('href') === '#';
     });
 
-    updateBadge(imgs.length);
+    updateBadge(unlinkedImgs.length);
 
-    // جمع بيانات كل صور البوستات الظاهرة في المحادثة مع إحداثياتها
-    const mediaCards = imgs.map(img => ({
+    const cards = unlinkedImgs.map(img => ({
       img,
       info: decodeMediaId(img.currentSrc || img.src),
       rect: img.getBoundingClientRect()
-    })).filter(m => m.info && m.rect.width > 40);
+    })).filter(c => c.info && c.rect.width > 30);
 
-    // 1. تفعيل النقر على كل صورة بوست
-    for (const m of mediaCards) {
-      makeClickable(m.img.parentElement || m.img, () => `https://www.instagram.com/p/${m.info.code}/`, false);
-    }
+    for (const c of cards) {
+      // البحث عن أي فقاعة نصية (-webkit-line-clamp) تقع تحت هذه الصورة غير القابلة للنقر
+      let matchedSpan = null;
+      let bestDist = 260;
 
-    // 2. استهداف فقاعات التعليق المقتبسة عبر سمة -webkit-line-clamp الحقيقية في إنستقرام
-    const clampedSpans = Array.from(document.querySelectorAll('span[style*="-webkit-line-clamp"]'));
-    for (const span of clampedSpans) {
-      const rawTxt = (span.innerText || '').replace('↗', '').trim();
-      if (rawTxt.length < 3) continue;
+      const spans = Array.from(document.querySelectorAll('span[style*="-webkit-line-clamp"]'));
+      for (const sp of spans) {
+        if (sp.closest('a[href]')) continue; // نتجاهل البوستات العادية القابلة للنقر أصلاً
+        const r = sp.getBoundingClientRect();
+        if (!r.width) continue;
 
-      const sRect = span.getBoundingClientRect();
-      if (!sRect.width) continue;
-
-      // البحث عن أقرب صورة بوست تقع فوق هذه الفقاعة مباشرة
-      let matchedMedia = null;
-      let bestGap = 200;
-      for (const m of mediaCards) {
-        const gapY = sRect.top - m.rect.bottom;
-        const diffX = Math.abs(sRect.left - m.rect.left);
-        if (gapY >= -15 && gapY <= bestGap && diffX < 140) {
-          bestGap = gapY;
-          matchedMedia = m;
+        const dy = r.top - c.rect.bottom;
+        const dx = Math.abs(r.left - c.rect.left);
+        if (dy >= -30 && dy <= bestDist && dx < 220) {
+          bestDist = dy;
+          matchedSpan = sp;
         }
       }
 
-      if (!matchedMedia) continue;
-
-      const bubble = getOuterBubble(span);
-      const getCommentUrl = () => {
-        const clean = (span.innerText || '').replace('↗', '').trim();
-        const firstSpace = clean.indexOf(' ');
+      const getUrl = () => {
+        const base = `https://www.instagram.com/p/${c.info.code}/`;
+        if (!matchedSpan) return base;
+        const clean = (matchedSpan.innerText || '').trim();
+        const spaceIdx = clean.indexOf(' ');
         let author = '';
         let snippet = clean;
-        if (firstSpace > 1 && firstSpace <= 30 && /^[a-zA-Z0-9._]+$/.test(clean.slice(0, firstSpace))) {
-          author = clean.slice(0, firstSpace);
-          snippet = clean.slice(firstSpace + 1);
+        if (spaceIdx > 1 && spaceIdx <= 30 && /^[a-zA-Z0-9._]+$/.test(clean.slice(0, spaceIdx))) {
+          author = clean.slice(0, spaceIdx);
+          snippet = clean.slice(spaceIdx + 1);
         }
         snippet = snippet.replace(/\.{3}|…/g, '').trim().slice(0, 70);
-        const payload = encodeURIComponent(JSON.stringify({ a: author, s: snippet }));
-        return `https://www.instagram.com/p/${matchedMedia.info.code}/#ig_dm_hl=${payload}`;
+        if (!author && !snippet) return base;
+        return `${base}#ig_dm_hl=${encodeURIComponent(JSON.stringify({ a: author, s: snippet }))}`;
       };
 
-      // ربط الفقاعة الرمادية + تحديث رابط الصورة المرتبطة بها ليمررا بيانات التعليق معاً
-      makeClickable(bubble, getCommentUrl, true);
-      const imgTarget = matchedMedia.img.parentElement || matchedMedia.img;
-      imgTarget.removeAttribute(BOUND_ATTR);
-      makeClickable(imgTarget, getCommentUrl, false);
+      // تفعيل النقر على الصورة + على فقاعة التعليق اللي تحتها بصمت تام
+      makeClickable(c.img.parentElement || c.img, getUrl);
+      if (matchedSpan) {
+        const bubble = getOuterBubble(matchedSpan);
+        makeClickable(bubble, getUrl);
+      }
     }
   }
 
