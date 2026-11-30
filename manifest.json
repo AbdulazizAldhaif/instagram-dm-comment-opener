@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "IG DM Comment Opener",
-  "version": "1.2.0",
-  "description": "Makes unclickable shared comment cards in Instagram Web DMs clickable and jumps directly to the shared comment.",
+  "version": "1.3.0",
+  "description": "Makes unclickable shared comment cards and comment bubbles in Instagram Web DMs clickable with clear status feedback.",
   "permissions": ["storage"],
   "icons": {
     "16": "icons/icon16.png",
@@ -17,6 +17,9 @@
       "48": "icons/icon48.png",
       "128": "icons/icon128.png"
     }
+  },
+  "background": {
+    "service_worker": "background.js"
   },
   "content_scripts": [
     {

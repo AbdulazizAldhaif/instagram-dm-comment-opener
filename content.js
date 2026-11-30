@@ -8,7 +8,18 @@
   let isEnabled = true;
   let observer = null;
   let lastOpenTimestamp = 0;
+  let enhancedCount = 0;
   const interceptedComments = new Map();
+
+  function syncToolbarBadge() {
+    try {
+      chrome.runtime.sendMessage({
+        type: 'UPDATE_BADGE',
+        enabled: isEnabled,
+        count: enhancedCount
+      });
+    } catch {}
+  }
 
   window.addEventListener('IG_DM_COMMENT_MAP_UPDATED', (e) => {
     if (e.detail && e.detail.key && e.detail.commentId) {
@@ -56,28 +67,44 @@
   }
 
   /**
-   * يبحث عن فقاعة نص التعليق الرمادية المرتبطة بنفس صف الرسالة (تحت الصورة)
+   * يبحث عن فقاعة التعليق الرمادية سواء كانت داخل نفس الصف أو في الصف المجاور أسفل الصورة مباشرة
    */
-  function findCommentBubbleForImage(img) {
-    const row = img.closest('[role="row"]') || img.closest('[role="gridcell"]');
-    if (!row) return null;
-
-    // البحث عن أقرب حاوية نصية داخل نفس صف الرسالة تحتوي اسم المعلّق ونص التعليق
+  function findAdjacentCommentBubble(img) {
     const imgRect = img.getBoundingClientRect();
-    const candidates = Array.from(row.querySelectorAll('div, span')).filter(el => {
-      if (el.contains(img) || img.contains(el)) return false;
-      const text = (el.innerText || '').trim();
-      if (text.length < 4 || text.length > 500) return false;
-      const rect = el.getBoundingClientRect();
-      // الفقاعة تكون أسفل الصورة مباشرة وعرضها مناسب
-      return rect.top >= imgRect.bottom - 10 && rect.width > 60 && rect.width < 480 && rect.height >= 24 && rect.height < 220;
-    });
+    if (!imgRect.width || !imgRect.height) return null;
 
-    // نختار الحاوية الخارجية لفقاعة التعليق (اللي تضم الاسم + النص معاً)
-    return candidates.find(el => {
-      const parent = el.parentElement;
-      return parent && !parent.contains(img) && (parent.innerText || '').trim() === (el.innerText || '').trim();
-    }) || candidates[0] || null;
+    const currentRow = img.closest('[role="row"]') || img.closest('[role="gridcell"]');
+    const searchScopes = [];
+    if (currentRow) {
+      searchScopes.push(currentRow);
+      if (currentRow.nextElementSibling) searchScopes.push(currentRow.nextElementSibling);
+      if (currentRow.parentElement?.nextElementSibling) searchScopes.push(currentRow.parentElement.nextElementSibling);
+    }
+
+    for (const scope of searchScopes) {
+      const candidates = Array.from(scope.querySelectorAll('div, span')).filter(el => {
+        if (el.contains(img) || img.contains(el)) return false;
+        const text = (el.innerText || '').trim();
+        if (text.length < 3 || text.length > 500) return false;
+        if (/^(Seen|Sent|Delivered|Reply|React|You sent)$/i.test(text)) return false;
+
+        const r = el.getBoundingClientRect();
+        // الفقاعة تقع أسفل الصورة بمسافة قريبة (أقل من 160px) وعلى نفس المحاذاة الأفقية تقريباً
+        const verticalGap = r.top - imgRect.bottom;
+        const horizontalOverlap = Math.abs(r.left - imgRect.left) < 120;
+        return verticalGap >= -12 && verticalGap <= 160 && horizontalOverlap && r.width >= 50 && r.width <= 480 && r.height >= 22 && r.height <= 220;
+      });
+
+      if (candidates.length > 0) {
+        // نختار الحاوية التي تمثل الفقاعة المرئية ذات الخلفية المميزة
+        const styledBubble = candidates.find(el => {
+          const bg = window.getComputedStyle(el).backgroundColor;
+          return bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent';
+        });
+        return styledBubble || candidates[0];
+      }
+    }
+    return null;
   }
 
   function scanEmbeddedScriptsForCommentId(mediaId, author) {
@@ -107,14 +134,23 @@
     let snippet = '';
 
     if (bubble) {
-      const lines = (bubble.innerText || '')
-        .split('\n')
-        .map(l => l.trim())
-        .filter(Boolean);
+      const rawText = (bubble.innerText || '').replace(/↗/g, '').trim();
+      const lines = rawText.split('\n').map(l => l.trim()).filter(Boolean);
 
-      author = lines.find(t => /^[a-zA-Z0-9._]{2,30}$/.test(t)) || '';
-      const rest = lines.filter(t => t !== author).join(' ');
-      snippet = rest.replace(/\.{3}|…/g, '').trim().slice(0, 70);
+      if (lines.length >= 2) {
+        author = lines[0];
+        snippet = lines.slice(1).join(' ');
+      } else if (lines.length === 1) {
+        // في حال كان الاسم والنص في سطر واحد مثل: "kenney3454 Double it and give it..."
+        const spaceIdx = lines[0].indexOf(' ');
+        if (spaceIdx > 1 && spaceIdx <= 30 && /^[a-zA-Z0-9._]+$/.test(lines[0].slice(0, spaceIdx))) {
+          author = lines[0].slice(0, spaceIdx);
+          snippet = lines[0].slice(spaceIdx + 1);
+        } else {
+          snippet = lines[0];
+        }
+      }
+      snippet = snippet.replace(/\.{3}|…/g, '').trim().slice(0, 70);
     }
 
     const cleanAuthor = author.toLowerCase();
@@ -151,10 +187,18 @@
     return isDirectPage || isInMessageContainer;
   }
 
-  function bindClickableElement(el, getUrlFn) {
+  function bindClickableTarget(el, styleClass, getUrlFn, addInlineArrow = false) {
     if (!el || el.hasAttribute('data-ig-dm-el-bound')) return;
     el.setAttribute('data-ig-dm-el-bound', 'true');
-    el.classList.add('ig-dm-opener-clickable');
+    el.classList.add(styleClass);
+
+    if (addInlineArrow && !el.querySelector('.ig-dm-opener-inline-icon')) {
+      const arrow = document.createElement('span');
+      arrow.className = 'ig-dm-opener-inline-icon';
+      arrow.textContent = '↗';
+      arrow.title = 'Open post & locate comment';
+      el.appendChild(arrow);
+    }
 
     const onClick = (event) => {
       if (!isEnabled) return;
@@ -181,12 +225,14 @@
     img.setAttribute(PROCESSED_ATTR, 'true');
     if (!mediaInfo) return;
 
+    enhancedCount++;
+    syncToolbarBadge();
+
     const basePostUrl = `https://www.instagram.com/p/${mediaInfo.shortcode}/`;
-    const bubble = findCommentBubbleForImage(img);
 
     const buildTargetUrl = () => {
-      const currentBubble = bubble || findCommentBubbleForImage(img);
-      const meta = extractCommentMetadata(currentBubble, mediaInfo.mediaId);
+      const bubble = findAdjacentCommentBubble(img);
+      const meta = extractCommentMetadata(bubble, mediaInfo.mediaId);
       const payload = encodeURIComponent(JSON.stringify({
         a: meta.author,
         s: meta.snippet
@@ -201,17 +247,42 @@
       return basePostUrl;
     };
 
-    // نجعل الصورة نفسها + فقاعة التعليق اللي تحتها قابلين للنقر بدون أي صناديق إضافية
-    bindClickableElement(img.parentElement || img, buildTargetUrl);
-    if (bubble) {
-      bindClickableElement(bubble, buildTargetUrl);
-    }
+    // 1. تفعيل النقر على صورة البوست المصغرة
+    bindClickableTarget(img.parentElement || img, 'ig-dm-opener-thumb', buildTargetUrl, false);
+
+    // 2. البحث عن فقاعة التعليق الرمادية (سواء ظهرت الآن أو بعد لحظة) وتفعيل النقر عليها مع سهم صغير ↗
+    const attachBubble = () => {
+      const bubble = findAdjacentCommentBubble(img);
+      if (bubble) {
+        bindClickableTarget(bubble, 'ig-dm-opener-bubble', buildTargetUrl, true);
+      }
+    };
+    attachBubble();
+    setTimeout(attachBubble, 500);
   }
 
   /**
-   * تظليل التعليق بصمت في صفحة البوست إذا كان ظاهرًا بدون أي إشعارات أو نوافذ منبثقة
+   * إظهار شريط تغذية راجعة سفلي أنيق يوضح حالة البحث عن التعليق في صفحة البوست
    */
-  function highlightCommentSilently() {
+  function showStatusToast(text, dotColor = '#0095f6', autoHideMs = 0) {
+    let toast = document.querySelector('.ig-dm-toast');
+    if (!toast) {
+      toast = document.createElement('div');
+      toast.className = 'ig-dm-toast';
+      toast.innerHTML = `<span class="ig-dm-toast-dot"></span><span class="ig-dm-toast-msg"></span><button class="ig-dm-toast-close" title="Close">✕</button>`;
+      toast.querySelector('.ig-dm-toast-close').onclick = () => toast.remove();
+      document.body.appendChild(toast);
+    }
+    toast.querySelector('.ig-dm-toast-dot').style.backgroundColor = dotColor;
+    toast.querySelector('.ig-dm-toast-msg').textContent = text;
+
+    if (autoHideMs > 0) {
+      setTimeout(() => toast && toast.remove(), autoHideMs);
+    }
+    return toast;
+  }
+
+  function highlightCommentWithFeedback() {
     const hash = window.location.hash || '';
     if (!hash.includes('ig_dm_hl=')) return;
 
@@ -223,6 +294,9 @@
       return;
     }
     if (!target || (!target.a && !target.s)) return;
+
+    const label = target.a ? `@${target.a}` : `"${target.s.slice(0, 22)}..."`;
+    showStatusToast(`جاري تحديد تعليق ${label}...`, '#0095f6');
 
     const cleanAuthor = (target.a || '').toLowerCase().replace(/^@/, '');
     const cleanSnippet = (target.s || '').toLowerCase().slice(0, 35);
@@ -247,21 +321,27 @@
         const targetRow = match.closest('li') || match.parentElement;
         if (targetRow) {
           targetRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          targetRow.style.transition = 'background-color 0.35s ease';
-          targetRow.style.backgroundColor = 'rgba(142, 142, 147, 0.22)';
+          targetRow.style.transition = 'background-color 0.35s ease, box-shadow 0.35s ease';
+          targetRow.style.backgroundColor = 'rgba(142, 142, 147, 0.24)';
+          targetRow.style.boxShadow = 'inset 3px 0 0 #0095f6';
           targetRow.style.borderRadius = '8px';
         }
+        showStatusToast(`تم تحديد تعليق ${label}`, '#00ba7c', 4000);
         history.replaceState(null, '', window.location.pathname + window.location.search);
-      } else if (attempts >= 20) {
+      } else if (attempts >= 18) {
         clearInterval(timer);
+        showStatusToast(`فتح البوست بنجاح — تعليق ${label} غير ظاهر في أول القائمة لكثرة التعليقات`, '#f59e0b', 5500);
         history.replaceState(null, '', window.location.pathname + window.location.search);
       }
     }, 450);
   }
 
   function cleanupAll() {
-    document.querySelectorAll('.ig-dm-opener-clickable').forEach((el) => {
-      el.classList.remove('ig-dm-opener-clickable');
+    enhancedCount = 0;
+    syncToolbarBadge();
+    document.querySelectorAll('.ig-dm-opener-inline-icon, .ig-dm-toast').forEach((el) => el.remove());
+    document.querySelectorAll('[data-ig-dm-el-bound]').forEach((el) => {
+      el.classList.remove('ig-dm-opener-thumb', 'ig-dm-opener-bubble');
       el.removeAttribute('data-ig-dm-el-bound');
       if (el._igDmClickHandler) {
         el.removeEventListener('click', el._igDmClickHandler, true);
@@ -324,8 +404,9 @@
 
   function applyState(enabled) {
     isEnabled = enabled;
+    syncToolbarBadge();
     if (isEnabled) {
-      highlightCommentSilently();
+      highlightCommentWithFeedback();
       scanNode(document.body);
       startObserver();
     } else {
