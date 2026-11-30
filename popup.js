@@ -1,0 +1,1 @@
+(()=>{const K="igDmOpenerEnabled",t=document.getElementById("toggle-switch"),s=document.getElementById("status-text"),u=e=>{t.checked=e;s.textContent=e?"Active on Instagram DMs":"Paused";s.classList.toggle("active",e)};chrome.storage.local.get({[K]:!0},r=>u(!!r[K]));t.addEventListener("change",()=>{const e=t.checked;u(e);chrome.storage.local.set({[K]:e})})})();
